@@ -1,5 +1,9 @@
 # Bird Count Field — changelog
 
+## v0.9.2 — 2026-12-01
+- **Add a line…** in Setup adds the points from a KML (or GPX / GeoJSON) as a new line, keeping the points you have. Line and station numbers come from the file's fields when it has them (as in the stations KML), or from names like 5-03; otherwise you name the line (it suggests the next number). A file holding several lines adds each one. Photopoints and paths in the file are left out; KMZ needs saving as KML first.
+- Lines added on the phone stay when the planner's newer version of the site comes in, and can be replaced by adding the same name again or removed in Setup. They exist only on that phone: add them in the planner too if they should be kept for next time.
+
 ## v0.9.1 — 2026-12-01
 - **⬆ Next** on the map turns it so the point you're heading to is at the top, and keeps you on screen. It re-centres only once you've walked well off the middle, so the map doesn't jump with every GPS fix. Moving the map by hand pauses following for 30 s (◎ Me picks it up again). Tap **N ⬆ North** to go back to north at the top. The arrow on the next-point card points relative to the top of the map. Uses leaflet-rotate 0.2.8, bundled in the Android app.
 - A LINZ Basemaps key is built in, so the sharp LINZ aerial needs no setup. A key typed in Setup still wins. It's a personal key: a public release would need a LINZ developer key.
