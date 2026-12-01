@@ -84,6 +84,9 @@ tasks.register('copyPage', Copy) {
     from(rootProject.file('vendor/leaflet')) {
         into 'vendor/leaflet'
     }
+    from(rootProject.file('vendor/leaflet-rotate')) {
+        into 'vendor/leaflet-rotate'
+    }
 }
 
 tasks.named('preBuild') {

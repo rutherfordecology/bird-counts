@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Photopoint Namer</title>
+<style>
+  :root { --bg: #f4f3ee; --panel: #fff; --ink: #17201b; --muted: #5d6862; --line: #d9d8cf; --accent: #1f4d3a; --pp: #8a1f91; --warn: #c98a00; --bad: #b3261e; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: var(--bg); }
+  header { background: var(--accent); color: #fff; padding: 12px 20px; }
+  header h1 { margin: 0; font-size: 19px; }
+  header p { margin: 2px 0 0; opacity: .85; font-size: 13.5px; }
+  main { max-width: 1100px; margin: 0 auto; padding: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; }
+  h2 { font-size: 16px; margin: 0 0 8px; }
+  .muted { color: var(--muted); font-size: 13.5px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  button, input, select { font: inherit; }
+  button { border: 1px solid var(--line); background: #fff; border-radius: 9px; padding: 8px 14px; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button:disabled { opacity: .45; cursor: default; }
+  input[type=text], input[type=number], select { padding: 7px 9px; border: 1px solid var(--line); border-radius: 9px; background: #fff; }
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+  th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  th { color: var(--muted); font-weight: 600; position: sticky; top: 0; background: var(--panel); }
+  td.new { color: var(--pp); font-weight: 600; }
+  .how { font-size: 12px; padding: 1px 7px; border-radius: 999px; background: #eee; color: var(--muted); white-space: nowrap; }
+  .how.frame { background: #efe0f1; color: var(--pp); } .how.time { background: #dff3e6; color: #19703f; } .how.none { background: #fdecea; color: var(--bad); } .how.hand { background: #fff3d6; color: #7a5600; }
+  .scroll { max-height: 60vh; overflow: auto; }
+  .ok { color: #19703f; } .warn { color: var(--warn); } .bad { color: var(--bad); }
+  code { background: #f0efe8; padding: 1px 5px; border-radius: 5px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Photopoint Namer</h1>
+  <p>Names SLR photos after the photopoints recorded in the Bird Count Field app, e.g. “2026 Monowai 6.jpg”. Everything stays on this computer; nothing is uploaded.</p>
+</header>
+<main>
+  <div class="card">
+    <h2>1 · Photopoints</h2>
+    <div class="muted">The photopoints CSV from the field app (Data → Photopoints (CSV)), or <code>photopoints/photopoints-&lt;phone&gt;.csv</code> from the GitHub backup. Several files can be chosen at once.</div>
+    <div class="row" style="margin-top:8px"><input type="file" id="ppFile" accept=".csv" multiple><span id="ppInfo" class="muted"></span></div>
+  </div>
+
+  <div class="card">
+    <h2>2 · SLR photos</h2>
+    <div class="muted">The folder of photos off the SLR card. JPEG and RAW (NEF, CR2, ARW, ORF, DNG…) are read for the time the photo was taken. A RAW and a JPEG of the same shot get the same name. Your original files are never changed, moved or renamed.</div>
+    <div class="row" style="margin-top:8px"><input type="file" id="photoDir" webkitdirectory multiple><span id="photoInfo" class="muted"></span></div>
+  </div>
+
+  <div class="card">
+    <h2>3 · Camera clock</h2>
+    <div class="muted">A photo belongs to a photopoint if the SLR took it between the sheet opening and being saved (plus the leeway). If the SLR clock was off, say by how much, or let the page work it out from where the photos fit best.</div>
+    <div class="row" style="margin-top:8px">
+      <label>SLR clock was <input type="text" id="offset" value="0:00" style="width:90px"> ahead of the phone</label>
+      <button id="autoBtn" disabled>Work it out</button>
+      <label>Leeway <input type="number" id="slack" value="60" min="0" max="3600" style="width:80px"> s either side</label>
+    </div>
+    <div class="muted" style="margin-top:6px">Clock difference as h:mm:ss or m:ss; negative if the SLR was behind (e.g. <code>-1:00:00</code> if it was still on standard time). <span id="autoInfo"></span></div>
+  </div>
+
+  <div class="card">
+    <h2>4 · Check and copy</h2>
+    <div class="muted" id="sumInfo">Choose the photopoints and the photos first.</div>
+    <div class="scroll" style="margin-top:8px"><table id="tbl"></table></div>
+    <div class="row" style="margin-top:12px">
+      <button class="primary" id="copyBtn" disabled>Copy into a folder with new names…</button>
+      <button id="csvBtn" disabled>List of names (CSV)</button>
+      <span id="copyInfo" class="muted"></span>
+    </div>
+    <div class="muted" style="margin-top:6px">Copies go into a folder you choose (make a new empty one), and a file already there is never overwritten. Copying needs Chrome or Edge.</div>
+  </div>
+  <div class="muted" id="about"></div>
+</main>
+<script>
+const VERSION = '1.0.0';
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+$('about').textContent = `Photopoint Namer v${VERSION}. Part of Bird Counts.`;
+
+// Clock times are compared as written (local time on each device), as seconds.
+const clockSec = (y, mo, d, h, mi, s) => Date.UTC(y, mo - 1, d, h, mi, s) / 1000;
+const fmt = t => t == null ? '' : new Date(t * 1000).toISOString().replace('T', ' ').slice(0, 19);
+const fmtOffset = s => (s < 0 ? '-' : '') + [Math.floor(Math.abs(s) / 3600), Math.floor(Math.abs(s) % 3600 / 60), Math.abs(s) % 60].map((v, i) => i ? String(v).padStart(2, '0') : v).join(':');
+function parseOffset(txt) {
+  const m = /^\s*([+-])?\s*(\d+)(?::(\d{1,2}))?(?::(\d{1,2}))?\s*$/.exec(txt || '0'); if (!m) return null;
+  const parts = [m[2], m[3], m[4]].filter(v => v != null).map(Number);
+  const sec = parts.length === 3 ? parts[0] * 3600 + parts[1] * 60 + parts[2] : parts.length === 2 ? parts[0] * 60 + parts[1] : parts[0] * 60;
+  return m[1] === '-' ? -sec : sec;
+}
+
+// ---------- photopoints CSV ----------
+function parseCsv(text) {
+  const rows = []; let row = [], cell = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += c; }
+    else if (c === '"') q = true;
+    else if (c === ',') { row.push(cell); cell = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+    else cell += c;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  const head = (rows.shift() || []).map(h => h.replace(/^﻿/, '').trim());
+  return rows.filter(r => r.some(Boolean)).map(r => Object.fromEntries(head.map((h, i) => [h, r[i] ?? ''])));
+}
+const stamp = s => { const m = /^(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d)(?::(\d\d))?/.exec(s || ''); return m ? clockSec(+m[1], +m[2], +m[3], +m[4], +m[5], +(m[6] || 0)) : null; };
+// "4211-4214, 4220" → [[4211,4214],[4220,4220]]
+const frameRanges = s => String(s || '').split(/[,;\s]+/).filter(Boolean).map(p => { const m = /^(\d+)(?:\s*[-–]\s*(\d+))?$/.exec(p); return m ? [+m[1], +(m[2] || m[1])] : null; }).filter(Boolean);
+let PPS = [];
+$('ppFile').onchange = async e => {
+  const all = [];
+  for (const f of e.target.files) all.push(...parseCsv(await f.text()));
+  const seen = new Set();
+  PPS = all.filter(r => r.name && r.id && !seen.has(r.id) && seen.add(r.id)).map(r => ({ name: r.name, id: r.id, from: stamp(r.sheet_opened), to: stamp(r.saved), slr: r.slr === 'Y', frames: frameRanges(r.slr_frames), framesText: r.slr_frames }))
+    .filter(p => p.from != null && p.to != null).sort((a, b) => a.from - b.from);
+  $('ppInfo').innerHTML = PPS.length ? `<span class="ok">✓ ${PPS.length} photopoint${PPS.length === 1 ? '' : 's'}</span>, ${fmt(PPS[0].from).slice(0, 10)}${PPS.length > 1 ? ' to ' + fmt(PPS[PPS.length - 1].to).slice(0, 10) : ''}. ${PPS.filter(p => p.slr).length} marked SLR.`
+    : '<span class="bad">No photopoints in that file (it needs the name, sheet_opened, saved and id columns).</span>';
+  match();
+};
+
+// ---------- SLR photos: time taken from EXIF ----------
+const PHOTO_RE = /\.(jpe?g|nef|nrw|cr2|arw|srf|sr2|orf|rw2|pef|dng|raf|tiff?)$/i;
+async function exifTime(file) {
+  for (const size of [262144, 4194304]) {
+    try { const t = readExif(new DataView(await file.slice(0, size).arrayBuffer())); if (t !== undefined) return t; } catch (e) { /* offset past this slice: read more */ }
+  }
+  return null;
+}
+// Returns seconds, null if there's no date, or throws if the slice was too short.
+function readExif(v) {
+  let tiff = -1;
+  if (v.getUint16(0) === 0xFFD8) {                      // JPEG: find the APP1 "Exif" segment
+    let o = 2;
+    while (o + 10 < v.byteLength) {
+      const m = v.getUint16(o), len = v.getUint16(o + 2);
+      if (m === 0xFFE1 && v.getUint32(o + 4) === 0x45786966) { tiff = o + 10; break; }
+      if ((m & 0xFF00) !== 0xFF00 || m === 0xFFDA) break;
+      o += 2 + len;
+    }
+    if (tiff < 0) return null;
+  } else if ([0x4949, 0x4D4D].includes(v.getUint16(0))) tiff = 0;   // TIFF-based RAW
+  else if (v.getUint32(4) === 0x66747970) throw new Error('unsupported');  // CR3/HEIF: no simple EXIF
+  else return null;
+  const le = v.getUint16(tiff) === 0x4949, u16 = o => v.getUint16(o, le), u32 = o => v.getUint32(o, le);
+  const ifd = off => { const n = u16(tiff + off), t = {}; for (let i = 0; i < n; i++) { const e = tiff + off + 2 + i * 12; t[u16(e)] = { count: u32(e + 4), at: e + 8 }; } return t; };
+  const ascii = t => { const o = t.count > 4 ? tiff + u32(t.at) : t.at; let s = ''; for (let i = 0; i < t.count; i++) { const c = v.getUint8(o + i); if (!c) break; s += String.fromCharCode(c); } return s; };
+  const ifd0 = ifd(u32(tiff + 4));
+  let dt = '';
+  if (ifd0[0x8769]) { const ex = ifd(u32(ifd0[0x8769].at)); dt = ex[0x9003] ? ascii(ex[0x9003]) : ex[0x9004] ? ascii(ex[0x9004]) : ''; }
+  if (!dt && ifd0[0x0132]) dt = ascii(ifd0[0x0132]);
+  const m = /^(\d{4}):(\d\d):(\d\d) (\d\d):(\d\d):(\d\d)/.exec(dt);
+  return m ? clockSec(+m[1], +m[2], +m[3], +m[4], +m[5], +m[6]) : null;
+}
+let PHOTOS = [];   // { file, name, stem, ext, frame, cam, pp, how }
+$('photoDir').onchange = async e => {
+  const files = [...e.target.files].filter(f => PHOTO_RE.test(f.name) && !/^\._/.test(f.name));
+  $('photoInfo').textContent = `Reading ${files.length} photos…`;
+  PHOTOS = [];
+  for (const [i, f] of files.entries()) {
+    const stem = f.name.replace(/\.[^.]+$/, ''), digits = stem.match(/\d+/g);
+    PHOTOS.push({ file: f, name: f.name, path: f.webkitRelativePath || f.name, stem, ext: f.name.slice(stem.length).toLowerCase(), frame: digits ? +digits[digits.length - 1] : null, cam: await exifTime(f) });
+    if (i % 25 === 0) $('photoInfo').textContent = `Reading ${i + 1} of ${files.length}…`;
+  }
+  PHOTOS.sort((a, b) => (a.cam ?? 0) - (b.cam ?? 0) || a.name.localeCompare(b.name));
+  const noTime = PHOTOS.filter(p => p.cam == null).length;
+  $('photoInfo').innerHTML = PHOTOS.length ? `<span class="ok">✓ ${PHOTOS.length} photos</span>${PHOTOS.some(p => p.cam != null) ? `, taken ${fmt(Math.min(...PHOTOS.filter(p => p.cam != null).map(p => p.cam)))} to ${fmt(Math.max(...PHOTOS.filter(p => p.cam != null).map(p => p.cam)))}` : ''}.${noTime ? ` <span class="warn">${noTime} with no time in the file (matched by frame number only).</span>` : ''}`
+    : '<span class="bad">No photos in that folder.</span>';
+  match();
+};
+
+// ---------- matching ----------
+const hand = new Map();   // photo path → photopoint id or '' (skip), chosen in the table
+// Frame numbers typed in the app win; otherwise the photopoint whose open–saved window holds the shot.
+function matchOne(ph, offset, slack) {
+  const t = ph.cam == null ? null : ph.cam - offset;
+  if (ph.frame != null) {
+    const byFrame = PPS.filter(p => p.frames.some(([a, b]) => ph.frame >= a && ph.frame <= b) && (t == null || Math.abs(t - p.from) < 2 * 86400));
+    if (byFrame.length) return { pp: byFrame.reduce((x, y) => t != null && Math.abs(t - y.from) < Math.abs(t - x.from) ? y : x), how: 'frame' };
+  }
+  if (t == null) return { pp: null, how: 'none' };
+  let best = null, bestGap = Infinity;
+  for (const p of PPS) {
+    const gap = t < p.from ? p.from - t : t > p.to ? t - p.to : 0;
+    if (gap <= slack && gap < bestGap) { best = p; bestGap = gap; }
+  }
+  return best ? { pp: best, how: 'time', gap: bestGap } : { pp: null, how: 'none' };
+}
+function match() {
+  const offset = parseOffset($('offset').value), slack = Math.max(0, +$('slack').value || 0);
+  $('offset').style.borderColor = offset == null ? 'var(--bad)' : '';
+  $('autoBtn').disabled = !(PPS.length && PHOTOS.some(p => p.cam != null));
+  if (offset == null || !PPS.length || !PHOTOS.length) { render(); return; }
+  PHOTOS.forEach(ph => {
+    Object.assign(ph, matchOne(ph, offset, slack), { adj: ph.cam == null ? null : ph.cam - offset });
+    if (hand.has(ph.path)) { const id = hand.get(ph.path); ph.pp = PPS.find(p => p.id === id) || null; ph.how = 'hand'; }
+  });
+  // RAW + JPEG of the same shot: the pair follows whichever of them matched
+  const byStem = {};
+  PHOTOS.forEach(ph => (byStem[ph.path.replace(/\.[^.]+$/, '')] ||= []).push(ph));
+  Object.values(byStem).forEach(g => { const m = g.find(x => x.how === 'hand') || g.find(x => x.pp); if (m) g.forEach(x => { x.pp = m.pp; if (x !== m && x.how !== 'hand') x.how = m.how; }); });
+  name(byStem);
+  render();
+}
+// "2026 Monowai 6", then "2026 Monowai 6 (1)", "(2)"… in the order taken, the same as the phone app's camera.
+function name(byStem) {
+  PHOTOS.forEach(ph => ph.newName = '');
+  const shots = {};
+  Object.values(byStem).forEach(g => { const pp = g[0].pp; if (pp) (shots[pp.id] ||= []).push(g); });
+  Object.entries(shots).forEach(([id, gs]) => {
+    const base = PPS.find(p => p.id === id).name.replace(/[\\/:*?"<>|]/g, '_');
+    gs.sort((a, b) => (a[0].cam ?? 0) - (b[0].cam ?? 0) || a[0].name.localeCompare(b[0].name))
+      .forEach((g, i) => g.forEach(ph => ph.newName = base + (i ? ` (${i})` : '') + ph.ext));
+  });
+}
+$('offset').oninput = match; $('slack').oninput = match;
+
+// The clock difference that puts the most photos inside a photopoint's window (no leeway). A range of
+// differences usually fits equally well: take the middle of it (of the range nearest zero, if several).
+$('autoBtn').onclick = () => {
+  const ts = PHOTOS.filter(p => p.cam != null).map(p => p.cam), ws = PPS.map(p => [p.from, p.to]);
+  const score = off => ts.reduce((n, t) => n + (ws.some(([a, b]) => t - off >= a && t - off <= b) ? 1 : 0), 0);
+  const middleOfBest = (from, to, step) => {
+    const sc = []; for (let off = from; off <= to; off += step) sc.push([off, score(off)]);
+    const top = Math.max(...sc.map(s => s[1])), runs = [];
+    sc.forEach(([off, n], i) => { if (n !== top) return; if (i && sc[i - 1][1] === top) runs[runs.length - 1][1] = off; else runs.push([off, off]); });
+    const mid = runs.map(([a, b]) => Math.round((a + b) / 2 / step) * step).sort((a, b) => Math.abs(a) - Math.abs(b))[0];
+    return [mid, top];
+  };
+  const [coarse] = middleOfBest(-14 * 3600, 14 * 3600, 30);
+  const [best, bestN] = middleOfBest(coarse - 600, coarse + 600, 1);
+  $('offset').value = fmtOffset(best);
+  $('autoInfo').innerHTML = `<b>${bestN} of ${ts.length}</b> photos fall inside a photopoint with the SLR ${best === 0 ? 'on the phone\'s time' : fmtOffset(Math.abs(best)) + (best > 0 ? ' ahead' : ' behind')}. Check the table before copying.`;
+  match();
+};
+
+function render() {
+  const ready = PPS.length && PHOTOS.length && parseOffset($('offset').value) != null;
+  $('copyBtn').disabled = $('csvBtn').disabled = !ready || !PHOTOS.some(p => p.newName);
+  if (!ready) { $('tbl').innerHTML = ''; $('sumInfo').textContent = 'Choose the photopoints and the photos first.'; return; }
+  const named = PHOTOS.filter(p => p.newName), ppHit = new Set(named.map(p => p.pp.id));
+  const empty = PPS.filter(p => p.slr && !ppHit.has(p.id));
+  $('sumInfo').innerHTML = `${named.length} of ${PHOTOS.length} photos named, across ${ppHit.size} photopoint${ppHit.size === 1 ? '' : 's'}.` +
+    (PHOTOS.length - named.length ? ` <span class="warn">${PHOTOS.length - named.length} not matched</span> (set them by hand in the table, or leave them out).` : '') +
+    (empty.length ? ` <span class="bad">No SLR photo found for ${empty.map(p => esc(p.name)).join(', ')}</span>; check the camera clock.` : '');
+  const opts = ['<option value="">— leave out —</option>', ...PPS.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`)].join('');
+  const howLabel = { frame: 'frame no.', time: 'time', none: 'no match', hand: 'by hand' };
+  $('tbl').innerHTML = `<tr><th>Photo</th><th>Taken (SLR clock)</th><th>Phone time</th><th>Photopoint</th><th>How</th><th>New name</th></tr>` +
+    PHOTOS.map((ph, i) => `<tr><td>${esc(ph.name)}</td><td>${fmt(ph.cam) || '<span class="muted">no time</span>'}</td><td>${fmt(ph.adj)}</td>
+      <td><select data-i="${i}">${opts.replace(`value="${esc(ph.pp?.id ?? '')}"`, `value="${esc(ph.pp?.id ?? '')}" selected`)}</select></td>
+      <td><span class="how ${ph.how}">${howLabel[ph.how]}${ph.how === 'time' && ph.gap ? ` +${ph.gap}s` : ''}</span></td><td class="new">${esc(ph.newName)}</td></tr>`).join('');
+}
+$('tbl').addEventListener('change', e => {
+  const ph = PHOTOS[+e.target.dataset.i]; if (!ph) return;
+  hand.set(ph.path, e.target.value); match();
+});
+
+// ---------- output ----------
+$('copyBtn').onclick = async () => {
+  if (!window.showDirectoryPicker) return alert('Copying into a folder needs Chrome or Edge. The CSV list of names works in any browser.');
+  let dir;
+  try { dir = await window.showDirectoryPicker({ mode: 'readwrite', id: 'photopoint-namer' }); } catch (e) { return; }
+  const todo = PHOTOS.filter(p => p.newName);
+  let done = 0, skipped = [];
+  for (const ph of todo) {
+    $('copyInfo').textContent = `Copying ${done + skipped.length + 1} of ${todo.length}…`;
+    try { await dir.getFileHandle(ph.newName); skipped.push(ph.newName); continue; } catch (e) { /* not there yet: good */ }
+    const h = await dir.getFileHandle(ph.newName, { create: true }), w = await h.createWritable();
+    await ph.file.stream().pipeTo(w);
+    done++;
+  }
+  $('copyInfo').innerHTML = `<span class="ok">✓ Copied ${done} photo${done === 1 ? '' : 's'}.</span>` + (skipped.length ? ` <span class="warn">${skipped.length} left alone because a file of that name was already there: ${skipped.slice(0, 5).map(esc).join(', ')}${skipped.length > 5 ? '…' : ''}</span>` : '');
+};
+$('csvBtn').onclick = () => {
+  const cell = v => /[",\n]/.test(String(v ?? '')) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v ?? '');
+  const rows = [['original', 'new_name', 'photopoint', 'taken_slr_clock', 'taken_phone_time', 'matched_by', 'slr_clock_offset']]
+    .concat(PHOTOS.map(p => [p.path, p.newName, p.pp?.name ?? '', fmt(p.cam), fmt(p.adj), p.newName ? p.how : '', $('offset').value]));
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([rows.map(r => r.map(cell).join(',')).join('\r\n') + '\r\n'], { type: 'text/csv' }));
+  a.download = 'photopoint-names.csv'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+};
+</script>
+</body>
+</html>

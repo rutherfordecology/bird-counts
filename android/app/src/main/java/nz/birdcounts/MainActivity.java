@@ -8,9 +8,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.provider.MediaStore;
@@ -67,12 +69,14 @@ public class MainActivity extends android.app.Activity {
     static final String ORIGIN = "https://appassets.androidplatform.net";
     private static final String PAGE = ORIGIN + "/app/index.html";
     private static final String LEAFLET = "https://unpkg.com/leaflet@1.9.4/dist/";
+    private static final String ROTATE = "https://unpkg.com/leaflet-rotate@0.2.8/dist/";
 
     static final String PREFS = "birdcounts";
     static final String PREF_STATE = "state";
 
     private static final int REQ_PERMS = 1;
     private static final int REQ_FILE_CHOOSER = 2;
+    private static final int REQ_PHOTO = 3;
 
     /** True while the app is on screen. The service stays quiet then: the page alerts itself. */
     static volatile boolean visible = false;
@@ -177,13 +181,15 @@ public class MainActivity extends android.app.Activity {
     @Nullable
     private WebResourceResponse intercept(Uri url) {
         String s = url.toString();
-        if (s.startsWith(LEAFLET)) {
-            String rest = s.substring(LEAFLET.length());
+        String prefix = s.startsWith(LEAFLET) ? LEAFLET : s.startsWith(ROTATE) ? ROTATE : null;
+        if (prefix != null) {
+            String dir = prefix == LEAFLET ? "vendor/leaflet/" : "vendor/leaflet-rotate/";
+            String rest = s.substring(prefix.length());
             int q = rest.indexOf('?');
             if (q >= 0) rest = rest.substring(0, q);
             if (rest.contains("..")) return null;
             try {
-                InputStream in = getAssets().open("vendor/leaflet/" + rest);
+                InputStream in = getAssets().open(dir + rest);
                 WebResourceResponse r = new WebResourceResponse(mimeOf(rest), null, in);
                 // The service worker caches these with CORS requests.
                 Map<String, String> h = new HashMap<>();
@@ -347,6 +353,25 @@ public class MainActivity extends android.app.Activity {
                     .show());
         }
 
+        /**
+         * Opens the phone's camera app, which saves the photo straight into
+         * Pictures/Photopoints as "<name>.jpg" (Android adds " (1)" if that name is taken).
+         * The page hears window.BirdPhotoReady(ok) and fetches the file name with takenPhoto().
+         */
+        @JavascriptInterface
+        public void takePhoto(final String name) {
+            runOnUiThread(() -> startPhoto(name));
+        }
+
+        /** The last photo the camera saved, once; "" if none. */
+        @JavascriptInterface
+        public String takenPhoto() {
+            SharedPreferences p = prefs(MainActivity.this);
+            String v = p.getString("photo_done", "");
+            p.edit().remove("photo_done").apply();
+            return v;
+        }
+
         /** Keys baked in at build time from android/secrets.properties; blank when not set. */
         @JavascriptInterface
         public String secrets() {
@@ -404,6 +429,61 @@ public class MainActivity extends android.app.Activity {
         }
     }
 
+    /* ------------------------------------------------------------- photos */
+
+    private void startPhoto(String name) {
+        if (Build.VERSION.SDK_INT < 29) {
+            Toast.makeText(this, "Phone photos need Android 10 or later.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        String base = name == null ? "" : name.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+        if (base.isEmpty()) base = "photopoint";
+        try {
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.Images.Media.DISPLAY_NAME, base + ".jpg");
+            v.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+            v.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Photopoints");
+            Uri item = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+            if (item == null) throw new IOException("Pictures refused the file");
+            // Kept in prefs, not a field: Android may close this activity while the camera is open.
+            prefs(this).edit().putString("photo_uri", item.toString()).apply();
+            Intent cam = new Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+                    .putExtra(MediaStore.EXTRA_OUTPUT, item)
+                    .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            try {
+                startActivityForResult(cam, REQ_PHOTO);
+            } catch (ActivityNotFoundException e) {
+                getContentResolver().delete(item, null, null);
+                prefs(this).edit().remove("photo_uri").apply();
+                Toast.makeText(this, "No camera app on this phone.", Toast.LENGTH_LONG).show();
+            }
+        } catch (Exception e) {
+            Toast.makeText(this, "Could not start the camera: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** Keeps the photo if the camera wrote one; otherwise removes the empty placeholder. */
+    private void photoDone(int result) {
+        SharedPreferences p = prefs(this);
+        String u = p.getString("photo_uri", null);
+        p.edit().remove("photo_uri").apply();
+        if (u == null) return;
+        Uri item = Uri.parse(u);
+        String saved = null;
+        if (result == RESULT_OK) {
+            try (Cursor c = getContentResolver().query(item,
+                    new String[]{MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.SIZE}, null, null, null)) {
+                if (c != null && c.moveToFirst() && c.getLong(1) > 0) saved = c.getString(0);
+            } catch (Exception ignored) { }
+        }
+        if (saved == null) {
+            try { getContentResolver().delete(item, null, null); } catch (Exception ignored) { }
+        } else {
+            p.edit().putString("photo_done", saved).apply();
+        }
+        pushToPage("window.BirdPhotoReady && window.BirdPhotoReady(" + (saved != null) + ")");
+    }
+
     private boolean shareOut(String name, String content, String mime) {
         try {
             File dir = new File(getFilesDir(), "exports");
@@ -434,6 +514,7 @@ public class MainActivity extends android.app.Activity {
     @Override
     protected void onActivityResult(int request, int result, @Nullable Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == REQ_PHOTO) { photoDone(result); return; }
         if (request != REQ_FILE_CHOOSER || fileChooserCallback == null) return;
         // Always answer, cancellation included, or the page's input never works again.
         Uri picked = (result == RESULT_OK && data != null) ? data.getData() : null;

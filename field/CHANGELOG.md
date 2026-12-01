@@ -1,5 +1,18 @@
 # Bird Count Field — changelog
 
+## v0.9.1 — 2026-12-01
+- **⬆ Next** on the map turns it so the point you're heading to is at the top, and keeps you on screen. It re-centres only once you've walked well off the middle, so the map doesn't jump with every GPS fix. Moving the map by hand pauses following for 30 s (◎ Me picks it up again). Tap **N ⬆ North** to go back to north at the top. The arrow on the next-point card points relative to the top of the map. Uses leaflet-rotate 0.2.8, bundled in the Android app.
+- A LINZ Basemaps key is built in, so the sharp LINZ aerial needs no setup. A key typed in Setup still wins. It's a personal key: a public release would need a LINZ developer key.
+- LINZ imagery is only fetched by **Download map**, never while you move, zoom or turn the map. Where no LINZ tile is saved, the map shows the Esri aerial for that spot instead.
+
+## v0.9.0 — 2026-11-24
+- Record photopoints. Tap a purple ring, or **📷 Photo** on the map (it offers the photopoints within 40 m, or a new one where you stand). The sheet names the photopoint "<year> <place> <number>", e.g. "2026 Monowai 6". The number is the photopoint's own (1p 6 → 6), and a new one gets the next free number on that line. Place starts as Monowai for line 1. Type it for other lines; the app remembers each line's place.
+- It records where you stood (the best GPS fix while the sheet is open, with NZTM and distance from the planned spot), the time the sheet opened and was saved, whether you took SLR photos, optional SLR frame numbers, and a note.
+- **Phone photo** (Android app): opens the camera and saves the photo straight into Pictures/Photopoints as "2026 Monowai 6.jpg". A second photo becomes "2026 Monowai 6 (1).jpg". In a browser it downloads under that name.
+- SLR photos are matched later by time: anything the SLR took between the sheet opening and saving belongs to that photopoint. Set the SLR clock to the phone's time before you go.
+- A photopoint being recorded survives the app closing behind the camera. Recorded photopoints turn solid purple for the year. The Data tab lists them with a CSV export. GitHub backup uploads `photopoints/photopoints-<phone>.csv`. Backups include them, and Restore brings them back.
+- New laptop page, **Photopoint Namer** (`photos/`): give it that CSV and the SLR card's folder. It copies the SLR photos with the photopoint names, matched by time or frame number.
+
 ## v0.8.2 — 2026-11-24
 - No sound when the 5 minutes are up, just a vibration. This applies on screen and, in the Android app, with the screen off. Arrival at a point still beeps if "beep as well as vibrate" is on in Setup.
 

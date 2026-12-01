@@ -1,7 +1,7 @@
 // Bird Count Field: works offline.
 // - App files and libraries: cached on install, served cache-first.
 // - Map tiles: served from the offline cache when present (downloaded from Setup, or seen before).
-const APP = 'bc-app-v0.8.2';
+const APP = 'bc-app-v0.9.1';
 const TILES = 'bc-tiles-v1';
 const APP_FILES = [
   './', './index.html', './species.js', './manifest.webmanifest', './icon.svg',
@@ -10,6 +10,7 @@ const APP_FILES = [
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',
   'https://unpkg.com/leaflet@1.9.4/dist/images/layers.png',
   'https://unpkg.com/leaflet@1.9.4/dist/images/layers-2x.png',
+  'https://unpkg.com/leaflet-rotate@0.2.8/dist/leaflet-rotate-src.js',
 ];
 
 self.addEventListener('install', e => {

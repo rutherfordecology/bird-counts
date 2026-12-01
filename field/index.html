@@ -123,6 +123,13 @@
   #otherResults button { display: block; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; padding: 12px 6px; }
   #otherResults small { color: var(--muted); font-style: italic; }
 
+  /* photopoint sheet */
+  #ppBox { position: fixed; inset: 0; z-index: 1200; background: rgba(0,0,0,.4); display: none; align-items: flex-end; }
+  #ppBox.show { display: flex; }
+  #ppBox .sheet { background: var(--panel); width: 100%; max-height: 92%; overflow: auto; border-radius: 16px 16px 0 0; padding: 12px 14px calc(14px + env(safe-area-inset-bottom)); }
+  #ppName { flex: 1; font-size: 21px; color: #8a1f91; }
+  #ppPhone { padding: 14px 18px; }
+
   #toast { position: fixed; left: 50%; bottom: 80px; transform: translateX(-50%); background: #222; color: #fff; padding: 10px 16px; border-radius: 10px;
            z-index: 2000; display: none; max-width: 90%; text-align: center; font-size: 15px; }
   .progress { height: 8px; background: #e5e5df; border-radius: 4px; overflow: hidden; margin-top: 8px; }
@@ -144,6 +151,8 @@
     <div class="map-btns">
       <button id="centreBtn" title="Centre on me">◎ Me</button>
       <button id="fitBtn" title="Show the whole loop">Loop</button>
+      <button id="ppBtn" title="Record a photopoint">📷 Photo</button>
+      <button id="headUpBtn" title="Turn the map so the next point is at the top, and follow you">⬆ Next</button>
     </div>
     <div id="arrival">
       <div class="row"><div style="flex:1">You're at<br><b id="arrivalPt">—</b></div><button id="arrivalStart">Start count</button></div>
@@ -280,12 +289,34 @@
   <div id="otherResults"></div>
 </div></div>
 
+<div id="ppBox"><div class="sheet">
+  <div class="row"><b id="ppName">—</b><button id="ppClose">Cancel</button></div>
+  <div class="row" style="margin-top:4px">
+    <div style="flex:2;min-width:0"><label class="f" for="ppPlace">Place</label><input id="ppPlace" style="width:100%" autocomplete="off" placeholder="e.g. Monowai"></div>
+    <div style="flex:1;min-width:0"><label class="f" for="ppNum">Number</label><input id="ppNum" style="width:100%" inputmode="numeric" autocomplete="off"></div>
+  </div>
+  <div class="muted" id="ppWhere" style="margin-top:8px"></div>
+  <div class="row" style="margin-top:12px">
+    <button id="ppPhone" class="primary">📷 Phone photo</button>
+    <span class="muted" id="ppPhoneN" style="flex:1"></span>
+  </div>
+  <input type="file" id="ppFile" accept="image/*" capture="environment" hidden>
+  <label class="f" style="font-size:16px;color:var(--ink)"><input type="checkbox" id="ppSlr"> SLR photo(s) taken</label>
+  <label class="f" for="ppFrames">SLR frame numbers (optional, e.g. 4211–4214)</label>
+  <input id="ppFrames" style="width:100%" autocomplete="off">
+  <label class="f" for="ppNote">Note (optional)</label>
+  <input id="ppNote" style="width:100%">
+  <div class="muted" style="margin-top:8px">The time this sheet was open is recorded, so SLR shots taken now can be matched to this photopoint by their time later.</div>
+  <div class="row" style="margin-top:12px"><button id="ppSave" class="primary" style="flex:1;padding:14px">Save photopoint</button></div>
+</div></div>
+
 <div id="toast"></div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet-rotate@0.2.8/dist/leaflet-rotate-src.js"></script>
 <script src="species.js"></script>
 <script>
-const VERSION = '0.8.2';
+const VERSION = '0.9.1';
 const $ = id => document.getElementById(id);
 // Inside the Android app (android/), the app's bridge: native vibration, saving files,
 // and the service that alerts with the screen off. Null in a browser.
@@ -302,7 +333,7 @@ let S = {
   survey: { name: '', points: [] },      // points: { id, loop, name, lat, lng, order }
   counts: [],                            // see saveCount()
   extraSpecies: [],                      // names added through "Other", kept for next time
-  settings: { observer: '', duration: 5, radius: 25, keepAwake: true, sound: true, bgAlerts: true },
+  settings: { observer: '', duration: 5, radius: 25, keepAwake: true, sound: true, bgAlerts: true, headUp: false },
   loop: '',
 };
 function load() { try { const s = JSON.parse(localStorage.getItem(KEY)); if (s) S = { ...S, ...s, settings: { ...S.settings, ...(s.settings || {}) } }; } catch (e) {} }
@@ -379,7 +410,7 @@ function parsePoints(text, filename) {
     if (ft.geometry?.type !== 'Point') return;
     const q = ft.properties || {}, [lng, lat] = ft.geometry.coordinates;
     if (q.kind === 'existing-photopoint') {                 // shown on the map for reference, not counted
-      photos.push({ name: `${q.line ?? ''} ${q.number ?? ''}`.trim(), lat, lng });
+      photos.push({ name: `${q.line ?? ''} ${q.number ?? ''}`.trim(), line: String(q.line ?? ''), number: String(q.number ?? ''), lat, lng });
       return;
     }
     let loop, name, order;
@@ -533,12 +564,17 @@ async function pointMenu(p) {
 }
 
 // ---------- map ----------
-const map = L.map('map', { zoomControl: false }).setView([-41, 174], 5);
+// rotate: needs leaflet-rotate; without it (e.g. it failed to load) the map just stays north-up
+const canRotate = typeof L.Map.prototype.setBearing === 'function';
+const map = L.map('map', { zoomControl: false, ...(canRotate ? { rotate: true, bearing: 0, touchRotate: false, shiftKeyRotate: false, rotateControl: false } : {}) }).setView([-41, 174], 5);
 L.control.zoom({ position: 'bottomleft' }).addTo(map);
 // Aerial from LINZ (sharp NZ imagery, needs your free Basemaps key in Setup), else Esri; topo from OpenTopoMap.
 const TILE_CACHE = 'bc-tiles-v1';
 let LINZ_KEY = ''; try { LINZ_KEY = localStorage.getItem('birdfield.linz') || ''; } catch (e) {}
-if (!LINZ_KEY) LINZ_KEY = BAKED.linz || '';
+// Built-in LINZ Basemaps key, so the app needs no setup. It is Malcolm's personal (individual) key, fine while he's
+// the only user. If the app is ever made public, apply to LINZ for a developer key and put that here instead.
+const BUILT_IN_LINZ = 'c01m7tsqr826f7hhz9kf9tjnt6w';
+if (!LINZ_KEY) LINZ_KEY = BAKED.linz || BUILT_IN_LINZ;
 const SRC = {
   linz: { name: 'Aerial (LINZ)', url: 'https://basemaps.linz.govt.nz/v1/tiles/aerial/EPSG:3857/{z}/{x}/{y}.webp?api={k}', native: 19, attribution: 'Imagery © Toitū Te Whenua LINZ, CC BY 4.0' },
   esri: { name: 'Aerial (Esri)', url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', native: 19, attribution: 'Imagery © Esri' },
@@ -551,10 +587,15 @@ const tileFor = (src, z, x, y) => L.Util.template(src.url, { s: 'a', z, x, y, k:
 const tileKey = url => url.replace(/^https:\/\/[abc]\.tile\.opentopomap\.org\//, 'https://a.tile.opentopomap.org/').replace(/\?.*$/, '');
 // Every tile is looked for on the phone first, then fetched (and kept). The page does this itself, so the
 // saved map works even where the service worker isn't running.
+// LINZ tiles are never fetched while you look around: only "Download map" pulls them from LINZ. Where none
+// is saved, the map shows the Esri aerial for that tile instead, so moving or turning the map costs LINZ nothing.
+const isLinz = url => url.startsWith('https://basemaps.linz.govt.nz/');
+const esriFor = url => { const m = /\/(\d+)\/(\d+)\/(\d+)\.webp/.exec(url); return m && L.Util.template(SRC.esri.url, { z: m[1], x: m[2], y: m[3] }); };
 async function loadTile(url) {
   const key = tileKey(url);
   let cache = null;
   try { cache = await caches.open(TILE_CACHE); const hit = await cache.match(key); if (hit) return URL.createObjectURL(await hit.blob()); } catch (e) {}
+  if (isLinz(url)) { const alt = esriFor(url); if (!alt) throw new Error('not saved'); return loadTile(alt); }
   const r = await fetch(url, { mode: 'cors' });
   if (!r.ok) throw new Error('tile ' + r.status);
   if (cache) try { await cache.put(key, r.clone()); } catch (e) {}
@@ -613,8 +654,12 @@ function drawPoints() {
   ptLayer.clearLayers();
   // Photopoints are purple rings, wider than a station's dot and drawn under it: one at the same spot as a
   // station shows as a halo around it. Tap the ring for the photopoint, the middle for the station.
-  (S.survey.photos || []).forEach(p => L.circleMarker([p.lat, p.lng], { radius: 13, color: '#b02fb8', weight: 3, fillColor: '#b02fb8', fillOpacity: .3 })
-    .bindPopup(`Photopoint ${esc(p.name)}`).addTo(ptLayer));
+  // Solid once recorded this year. Tap one to record it.
+  (S.survey.photos || []).forEach(p => L.circleMarker([p.lat, p.lng], { radius: 13, color: '#b02fb8', weight: 3, fillColor: '#b02fb8', fillOpacity: ppDoneThisYear(p) ? .85 : .3 })
+    .on('click', () => photopointMenu(p)).addTo(ptLayer));
+  // photopoints recorded away from any planned one
+  (S.photopoints || []).filter(r => !r.planned && r.lat != null && r.year === new Date().getFullYear()).forEach(r =>
+    L.circleMarker([r.lat, r.lng], { radius: 10, color: '#b02fb8', weight: 3, fillColor: '#b02fb8', fillOpacity: .85 }).bindPopup(esc(r.name)).addTo(ptLayer));
   // each loop joined in point order, so there's a route to follow; the chosen loop stands out
   loops().forEach(lp => {
     const pts = loopPoints(lp); if (pts.length < 2) return;
@@ -633,7 +678,11 @@ function fitLoop() {
   const pts = loopPoints();
   if (pts.length) map.fitBounds(L.latLngBounds(pts.map(p => [p.lat, p.lng])), { padding: [40, 40], maxZoom: 17 });
 }
-$('fitBtn').onclick = fitLoop;
+$('fitBtn').onclick = () => { followPausedUntil = Date.now() + 30000; fitLoop(); };
+$('headUpBtn').onclick = () => setHeadUp(!S.settings.headUp);
+if (!canRotate) $('headUpBtn').hidden = true;
+// moving the map by hand pauses following for 30 s; ◎ Me picks it up again
+map.on('dragstart', () => { followPausedUntil = Date.now() + 30000; });
 $('centreBtn').onclick = () => { if (me) map.setView([me.lat, me.lng], Math.max(map.getZoom(), 16)); else toast('Waiting for GPS…'); };
 
 // ---------- GPS, next point, arrival alert ----------
@@ -649,6 +698,7 @@ window.simulatePosition = (lat, lng, acc = 5) => onPosition({ lat, lng, acc }); 
 
 function onPosition(p) {
   me = p;
+  if (PP && (!PP.best || p.acc <= PP.best.acc)) { PP.best = { ...p }; ppShow(); }
   setGps(p.acc <= 10 ? 'good' : p.acc <= 25 ? 'fair' : 'poor', '±' + Math.round(p.acc) + ' m');
   meMarker.setLatLng([p.lat, p.lng]).addTo(map); meAcc.setLatLng([p.lat, p.lng]).setRadius(p.acc).addTo(map);
   checkArrival();
@@ -661,6 +711,29 @@ function nextPoint() {
   if (!me) return todo[0];
   return todo.reduce((best, p) => dist(me, p) < dist(me, best) ? p : best);
 }
+// ---------- "next point up": the map turns so the point you're heading to is at the top, and follows you ----------
+let followPausedUntil = 0, lastUp = null;
+const mapUp = () => S.settings.headUp && canRotate ? (lastUp ?? 0) : 0;
+function headUp(b) {
+  if (!S.settings.headUp || !canRotate || !me) return;
+  // turn only for a real change, so the map doesn't wobble with GPS jitter
+  if (lastUp == null || Math.abs(((b - lastUp + 540) % 360) - 180) > 4) { lastUp = b; map.setBearing(-b); }
+  // re-centre only once you've walked well away from the middle, not on every GPS fix: fewer new tiles
+  if (Date.now() > followPausedUntil) {
+    const c = map.latLngToContainerPoint([me.lat, me.lng]), sz = map.getSize();
+    if (c.distanceTo(sz.divideBy(2)) > Math.min(sz.x, sz.y) * .25) map.setView([me.lat, me.lng], map.getZoom(), { animate: false });
+  }
+}
+function setHeadUp(on) {
+  S.settings.headUp = on && canRotate; persist();
+  $('headUpBtn').classList.toggle('on', S.settings.headUp);
+  $('headUpBtn').textContent = S.settings.headUp ? 'N ⬆ North' : '⬆ Next';
+  $('headUpBtn').title = S.settings.headUp ? 'Back to north at the top' : 'Turn the map so the next point is at the top, and follow you';
+  lastUp = null; followPausedUntil = 0;
+  if (!S.settings.headUp && canRotate) map.setBearing(0);
+  if (S.settings.headUp && me) map.setView([me.lat, me.lng], Math.max(map.getZoom(), 16), { animate: false });
+  updateNav();
+}
 function updateNav() {
   const n = nextPoint();
   const pts = loopPoints(), done = pts.filter(countedToday).length;
@@ -672,8 +745,9 @@ function updateNav() {
     const d = dist(me, n), b = bearing(me, n);
     $('nextDist').textContent = fmtDist(d);
     $('nextSub').textContent = `${compass(b)} · ${done}/${pts.length} done today`;
-    $('arrowPath').setAttribute('transform', `rotate(${b} 22 22)`);
     toNext.setLatLngs([[me.lat, me.lng], [n.lat, n.lng]]).addTo(map);
+    headUp(b);
+    $('arrowPath').setAttribute('transform', `rotate(${b - mapUp()} 22 22)`);   // relative to the top of the map
   } else {
     $('nextDist').textContent = '—'; $('nextSub').textContent = `Waiting for GPS · ${done}/${pts.length} done today`; toNext.remove();
   }
@@ -762,6 +836,7 @@ window.BirdBack = () => {
   if ($('sheet').classList.contains('show')) { $('sheet').onclick({ target: $('sheet') }); return true; }
   if ($('otherDlg').classList.contains('show')) { $('otherDlg').classList.remove('show'); return true; }
   if ($('condBox').classList.contains('show')) { renderCond(false); return true; }
+  if ($('ppBox').classList.contains('show')) { $('ppClose').click(); return true; }
   if (C) { toast('Save or discard the count first.'); return true; }
   if ($('arrival').classList.contains('show')) { $('arrival').classList.remove('show'); return true; }
   if (!$('mapView').classList.contains('active')) { showView('mapView'); return true; }
@@ -1053,6 +1128,115 @@ $('pointsList').addEventListener('click', e => {
   map.setView([target.lat, target.lng], Math.max(map.getZoom(), 16));
 });
 
+// ---------- photopoints ----------
+// A record per photopoint visit, named "<year> <place> <number>" (e.g. "2026 Monowai 6"), with where you
+// stood (best GPS fix while the sheet was open) and when. Phone photos are saved under that name
+// (Pictures/Photopoints in the Android app). SLR shots are matched later by time: the sheet's open and
+// save times bracket them, and any frame numbers typed in narrow it down.
+const PP_PLACES = { '1p': 'Monowai' };          // starting place name per photopoint line; the sheet remembers changes
+const PP_KEY = 'birdfield.pp';                 // the photopoint being recorded, so it survives the camera or a crash
+const ppLine = p => p.line || String(p.name).split(' ')[0];
+const ppNumOf = p => p.number || String(p.name).split(' ').slice(1).join(' ');
+const ppPlaceFor = line => (S.ppPlaces || {})[line] ?? PP_PLACES[line] ?? '';
+const ppNameOf = (year, place, num) => [year, place, num].map(x => String(x ?? '').trim()).filter(Boolean).join(' ');
+const ppDoneThisYear = p => (S.photopoints || []).some(r => r.planned === p.name && r.year === new Date().getFullYear());
+const localStamp = d => `${localDate(d)} ${localTime(d)}:${pad2(d.getSeconds())}`;
+let PP = null;
+function ppStore() { try { PP ? localStorage.setItem(PP_KEY, JSON.stringify(PP)) : localStorage.removeItem(PP_KEY); } catch (e) {} }
+async function photopointMenu(p) {
+  const done = (S.photopoints || []).filter(r => r.planned === p.name && r.year === new Date().getFullYear());
+  const d = me ? ` You're ${fmtDist(dist(me, p))} away.` : '';
+  const v = await choose(`Photopoint ${p.name} (${ppNameOf(new Date().getFullYear(), ppPlaceFor(ppLine(p)), ppNumOf(p))}).${d}${done.length ? ` Recorded ${done.map(r => r.date + ' ' + r.time).join(', ')}.` : ''}`,
+    [{ label: done.length ? 'Record it again' : 'Record this photopoint', value: 'rec', primary: true }]);
+  if (v) openPhotopoint(p);
+}
+$('ppBtn').onclick = async () => {
+  if (C) return;
+  const near = me ? (S.survey.photos || []).map(p => ({ p, d: dist(me, p) })).filter(x => x.d <= 40).sort((a, b) => a.d - b.d) : [];
+  if (!near.length) return openPhotopoint(null);
+  const v = await choose(`Photopoint ${near[0].p.name} is ${fmtDist(near[0].d)} away.`,
+    [...near.slice(0, 3).map((x, i) => ({ label: `Photopoint ${x.p.name} (${fmtDist(x.d)})${ppDoneThisYear(x.p) ? ' · done this year' : ''}`, value: x.p, primary: i === 0 })),
+     { label: 'A new photopoint here', value: 'new' }]);
+  if (v) openPhotopoint(v === 'new' ? null : v);
+};
+function openPhotopoint(p) {
+  let line, num;
+  if (p) { line = ppLine(p); num = ppNumOf(p); }
+  else {
+    const m = /(\d+)/.exec(S.loop || ''); line = m ? m[1] + 'p' : 'new';
+    const used = [...(S.survey.photos || []).filter(q => ppLine(q) === line).map(q => +ppNumOf(q)),
+                  ...(S.photopoints || []).filter(r => r.line === line).map(r => +r.number)].filter(n => n > 0);
+    num = String((used.length ? Math.max(...used) : 0) + 1);
+  }
+  PP = { id: 'pp-' + Date.now().toString(36), planned: p ? p.name : '', plannedAt: p ? { lat: p.lat, lng: p.lng } : null, line, year: new Date().getFullYear(),
+         opened: new Date().toISOString(), best: me ? { ...me } : null, phone: [], place: ppPlaceFor(line), number: num, slr: false, frames: '', note: '' };
+  ppFill(); $('ppBox').classList.add('show');
+}
+function ppFill() {
+  $('ppPlace').value = PP.place; $('ppNum').value = PP.number; $('ppSlr').checked = PP.slr; $('ppFrames').value = PP.frames; $('ppNote').value = PP.note;
+  ppShow();
+}
+const ppName = () => ppNameOf(PP.year, PP.place, PP.number);
+function ppShow() {
+  if (!PP) return;
+  $('ppName').textContent = ppName() || 'Photopoint';
+  const b = PP.best, g = b && nztm(b.lat, b.lng);
+  $('ppWhere').innerHTML = (b ? `GPS ±${Math.round(b.acc)} m · NZTM ${g.e} ${g.n}` : '⚠ Waiting for GPS…') +
+    (PP.plannedAt && b ? ` · ${fmtDist(dist(b, PP.plannedAt))} from photopoint ${esc(PP.planned)}` : PP.planned ? '' : ' · new photopoint');
+  $('ppPhoneN').textContent = PP.phone.length ? `✓ ${PP.phone.length} phone photo${PP.phone.length === 1 ? '' : 's'}: ${PP.phone.join(', ')}` : '';
+  ppStore();
+}
+['ppPlace', 'ppNum', 'ppFrames', 'ppNote'].forEach(id => $(id).addEventListener('input', () => {
+  PP.place = $('ppPlace').value; PP.number = $('ppNum').value; PP.frames = $('ppFrames').value; PP.note = $('ppNote').value; ppShow();
+}));
+$('ppSlr').onchange = () => { PP.slr = $('ppSlr').checked; ppShow(); };
+$('ppPhone').onclick = () => {
+  if (!PP.place.trim() || !PP.number.trim()) return toast('Fill in the place and number first.');
+  if (HOST && HOST.takePhoto) HOST.takePhoto(ppName());     // the app's camera saves it as "<name>.jpg" in Pictures/Photopoints
+  else $('ppFile').click();
+};
+// The camera has closed (in the app): the photo it saved, if any, comes from the app.
+window.BirdPhotoReady = ok => {
+  const f = HOST && HOST.takenPhoto ? HOST.takenPhoto() : '';
+  if (f && PP && !PP.phone.includes(f)) { PP.phone.push(f); ppShow(); toast('Saved in Pictures/Photopoints as ' + f); }
+  else if (!ok) toast('No photo taken.');
+};
+// In a browser: download the photo under the photopoint's name.
+$('ppFile').onchange = e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f || !PP) return;
+  const nm = ppName() + (PP.phone.length ? ` (${PP.phone.length})` : '') + '.jpg';
+  const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = nm; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  PP.phone.push(nm); ppShow();
+};
+$('ppClose').onclick = () => {
+  if (PP && PP.phone.length && !confirm(`Discard ${ppName()}? The phone photo${PP.phone.length === 1 ? '' : 's'} stay${PP.phone.length === 1 ? 's' : ''} in your photos, but this record (time and place) is lost.`)) return;
+  PP = null; ppStore(); $('ppBox').classList.remove('show');
+};
+$('ppSave').onclick = () => {
+  if (!PP.place.trim() || !PP.number.trim()) return toast('Fill in the place and number first.');
+  const fix = PP.best;
+  if (!fix && !confirm('No GPS fix yet. Save without a location?')) return;
+  const now = new Date(), g = fix ? nztm(fix.lat, fix.lng) : null;
+  const r = { id: PP.id, name: ppName(), year: PP.year, place: PP.place.trim(), line: PP.line, number: PP.number.trim(), planned: PP.planned,
+    date: localDate(now), time: localTime(now), opened: localStamp(new Date(PP.opened)), saved: localStamp(now),
+    lat: fix ? +fix.lat.toFixed(7) : null, lng: fix ? +fix.lng.toFixed(7) : null, acc: fix ? Math.round(fix.acc) : null, nztm_e: g?.e ?? null, nztm_n: g?.n ?? null,
+    planned_lat: PP.plannedAt?.lat ?? null, planned_lng: PP.plannedAt?.lng ?? null, from_planned_m: fix && PP.plannedAt ? Math.round(dist(fix, PP.plannedAt)) : null,
+    phone_photos: PP.phone, slr: PP.slr, slr_frames: PP.frames.trim(), note: PP.note.trim(), observer: S.settings.observer || '' };
+  S.ppPlaces = { ...(S.ppPlaces || {}), [PP.line]: r.place };
+  S.photopoints = [...(S.photopoints || []), r];
+  if (!persist()) { S.photopoints.pop(); return; }
+  PP = null; ppStore(); $('ppBox').classList.remove('show');
+  GH.ppDirty = true; ghSave(); syncNow();
+  drawPoints(); toast(`Saved ${r.name}.`);
+};
+function ppRows(rs = S.photopoints || []) {
+  return [['name', 'year', 'place', 'number', 'planned_photopoint', 'date', 'sheet_opened', 'saved', 'lat', 'lon', 'gps_accuracy_m', 'nztm_e', 'nztm_n', 'planned_lat', 'planned_lon', 'from_planned_m', 'phone_photos', 'slr', 'slr_frames', 'note', 'observer', 'id']]
+    .concat(rs.slice().sort((a, b) => a.saved.localeCompare(b.saved)).map(r => [r.name, r.year, r.place, r.number, r.planned, r.date, r.opened, r.saved, r.lat ?? '', r.lng ?? '', r.acc ?? '', r.nztm_e ?? '', r.nztm_n ?? '',
+      r.planned_lat ?? '', r.planned_lng ?? '', r.from_planned_m ?? '', (r.phone_photos || []).join('; '), r.slr ? 'Y' : '', r.slr_frames, r.note, r.observer, r.id]));
+}
+// a photopoint left open when the app closed (or Android closed it behind the camera)
+try { const kept = JSON.parse(localStorage.getItem(PP_KEY)); if (kept) { PP = kept; ppFill(); $('ppBox').classList.add('show'); setTimeout(() => window.BirdPhotoReady(true), 0); } } catch (e) {}
+
 // ---------- Data tab: your records + exports ----------
 function renderData() {
   const byDay = {};
@@ -1069,6 +1253,11 @@ function renderData() {
     ${Object.keys(S.moves || {}).length ? `<div class="card"><h2>Points moved in the field</h2>
       <div class="muted">${Object.values(S.moves).map(m => `${esc(m.point)} (${esc(m.loop)}): ${Math.round(dist(m, m.planned))} m from planned, ${esc(new Date(m.at).toLocaleDateString())}`).join('<br>')}</div>
       <div class="row" style="margin-top:8px"><button id="expMoves">Moved points (CSV)</button></div></div>` : ''}
+    ${(S.photopoints || []).length ? `<div class="card"><h2>Photopoints</h2><table class="data"><tr><th>Name</th><th>Date</th><th>Photos</th><th></th></tr>${
+      S.photopoints.slice().sort((a, b) => b.saved.localeCompare(a.saved)).map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.date)} ${esc(r.time)}</td><td>${[(r.phone_photos || []).length ? (r.phone_photos.length + ' phone') : '', r.slr ? 'SLR' + (r.slr_frames ? ' ' + esc(r.slr_frames) : '') : ''].filter(Boolean).join(', ') || '–'}</td>
+        <td><button class="danger" data-delpp="${esc(r.id)}" style="padding:4px 8px">✕</button></td></tr>`).join('')}</table>
+      <div class="row" style="margin-top:8px"><button id="expPp">Photopoints (CSV)</button></div>
+      <div class="muted" style="margin-top:6px">On a laptop, <a href="https://rutherfordecology.github.io/bird-counts/photos/" target="_blank" rel="noopener">Photopoint Namer</a> names the SLR photos from this CSV.</div></div>` : ''}
     <div class="card"><h2>Export</h2>
       <div class="muted">${S.counts.length} count${S.counts.length === 1 ? '' : 's'} on this phone. Tick days to export, or leave all ticked.</div>
       <div id="dayPicks" style="margin:8px 0">${days.map(d => `<label style="display:block;padding:4px 0"><input type="checkbox" value="${d}" checked> ${d} · ${byDay[d].length} counts · ${[...new Set(byDay[d].map(c => c.loop))].join(', ')}</label>`).join('') || '<span class="muted">Nothing recorded yet.</span>'}</div>
@@ -1095,6 +1284,11 @@ $('dataPane').addEventListener('click', e => {
   if (t.id === 'expEbird') exportEbird();
   if (t.id === 'expBackup' || t.id === 'backupNowBtn') backupNow();
   if (t.id === 'restoreBtn') $('restoreFile').click();
+  if (t.dataset.delpp) {
+    const r = (S.photopoints || []).find(x => x.id === t.dataset.delpp);
+    if (r && confirm(`Delete photopoint record ${r.name} (${r.date} ${r.time})? Its photos stay in your photos.`)) { S.photopoints = S.photopoints.filter(x => x !== r); persist(); GH.ppDirty = true; ghSave(); syncNow(); refreshAll(); }
+  }
+  if (t.id === 'expPp') saveFile(`${fileStem()}-photopoints-${today()}.csv`, toCsv(ppRows()), 'text/csv');
   if (t.id === 'expMoves') saveFile(`${fileStem()}-moved-points-${today()}.csv`, toCsv(movesRows()), 'text/csv');
   if (t.id === 'ghSyncBtn2') syncNow(true);
 });
@@ -1105,8 +1299,10 @@ $('dataPane').addEventListener('change', async e => {
     const b = JSON.parse(await f.text()), have = new Set(S.counts.map(c => c.id));
     const add = (b.counts || []).filter(c => !have.has(c.id));
     S.counts.push(...add);
+    const havePp = new Set((S.photopoints || []).map(r => r.id)), addPp = (b.photopoints || []).filter(r => !havePp.has(r.id));
+    if (addPp.length) { S.photopoints = [...(S.photopoints || []), ...addPp]; GH.ppDirty = true; ghSave(); }
     if (!S.survey.points.length && b.survey) S.survey = b.survey;
-    persist(); [...new Set(add.map(c => c.date))].forEach(markDayChanged); refreshAll(); toast(`Restored ${add.length} counts.`);
+    persist(); [...new Set(add.map(c => c.date))].forEach(markDayChanged); refreshAll(); toast(`Restored ${add.length} counts${addPp.length ? ` and ${addPp.length} photopoints` : ''}.`);
   } catch (err) { alert('Could not read the backup: ' + err.message); }
 });
 // A backup holds everything (all counts, points, settings) and can be restored from the Data tab.
@@ -1185,6 +1381,7 @@ function ghStatusText() {
   if (!GH.token) return 'Off.';
   const when = GH.last ? ` Last upload ${new Date(GH.last).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}.` : '';
   if (ghBusy) return 'Uploading…' + when;
+  if (!GH.dirty.length && GH.ppDirty) return "Photopoints waiting to upload. Tries again when there's reception." + when;
   if (GH.dirty.length) return `${GH.dirty.length} day${GH.dirty.length === 1 ? '' : 's'} waiting to upload (${GH.dirty.join(', ')}). Tries again when there's reception.${GH.error ? ' Last try: ' + GH.error : ''}${when}`;
   return `✓ Every saved count is on GitHub (${GH.repo}).${when}`;
 }
@@ -1246,7 +1443,7 @@ function movesRows() {
 async function syncNow(manual = false) {
   if (!GH.token || !GH.repo) { if (manual) toast('Set up Backup to GitHub in Setup first.'); return; }
   if (ghBusy) return;
-  if (!GH.dirty.length && !GH.movesDirty && !manual) return;
+  if (!GH.dirty.length && !GH.movesDirty && !GH.ppDirty && !manual) return;
   if (manual && !GH.dirty.length) GH.dirty = [...new Set(S.counts.map(c => c.date))];   // "Sync now" re-checks every day
   ghBusy = true; showGhStatus();
   const who = S.settings.observer ? ` (${S.settings.observer})` : '';
@@ -1265,6 +1462,10 @@ async function syncNow(manual = false) {
       await ghPut(`points/moved-${GH.phone}.csv`, toCsv(movesRows()), `Points moved in the field${who}`);
       GH.movesDirty = false; ghSave();
     }
+    if (GH.ppDirty || (manual && (S.photopoints || []).length)) {
+      await ghPut(`photopoints/photopoints-${GH.phone}.csv`, toCsv(ppRows()), `Photopoints: ${(S.photopoints || []).length}${who}`);
+      GH.ppDirty = false; ghSave();
+    }
     await ghPut(`backups/${GH.phone}-latest.json`, JSON.stringify({ app: 'bird-count-field', version: VERSION, phone: GH.phone, exported: new Date().toISOString(), ...S }, null, 1) + '\n', `Full backup${who}`);
     GH.last = new Date().toISOString(); GH.error = '';
     if (manual) toast('Uploaded to GitHub.');
@@ -1279,7 +1480,7 @@ async function syncNow(manual = false) {
 // Uploads whenever reception may have come back, and every minute while something is waiting.
 window.addEventListener('online', () => syncNow());
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') syncNow(); });
-setInterval(() => { if ((GH.dirty.length || GH.movesDirty) && navigator.onLine !== false) syncNow(); }, 60000);
+setInterval(() => { if ((GH.dirty.length || GH.movesDirty || GH.ppDirty) && navigator.onLine !== false) syncNow(); }, 60000);
 
 $('ghRepo').value = GH.repo; $('ghToken').value = GH.token;
 $('ghSaveBtn').onclick = async () => {
@@ -1356,7 +1557,7 @@ async function downloadTiles(pts) {
 }
 // The key is kept apart from your data, so it never ends up in a backup or export
 $('linzKey').value = LINZ_KEY;
-$('linzState').textContent = LINZ_KEY ? 'Aerial: LINZ. Download the map again to keep the LINZ imagery offline.' : 'Aerial: Esri (no LINZ key).';
+$('linzState').textContent = LINZ_KEY ? 'Aerial: LINZ where you have downloaded the map, Esri elsewhere. LINZ imagery is only fetched by Download map, never while you move the map.' : 'Aerial: Esri (no LINZ key).';
 $('linzSave').onclick = () => {
   const k = $('linzKey').value.trim();
   try { if (k) localStorage.setItem('birdfield.linz', k); else localStorage.removeItem('birdfield.linz'); } catch (e) {}
