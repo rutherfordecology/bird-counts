@@ -61,6 +61,35 @@ public class AlertService extends Service implements LocationListener {
     private static final float MAX_ACC_M = 75f;
 
     static volatile boolean running = false;
+
+    /** Where you walked, kept while the screen is off: {lat, lng, time ms, accuracy m}. The page merges them in. */
+    private static final List<double[]> TRACK = new ArrayList<>();
+    private static final int TRACK_MAX = 20000;
+
+    static String trackSince(long ms) {
+        StringBuilder sb = new StringBuilder("[");
+        synchronized (TRACK) {
+            for (double[] f : TRACK) {
+                if (f[2] <= ms) continue;
+                if (sb.length() > 1) sb.append(',');
+                sb.append('[').append(f[0]).append(',').append(f[1]).append(',').append((long) f[2]).append(',').append(Math.round(f[3])).append(']');
+            }
+        }
+        return sb.append(']').toString();
+    }
+
+    private static void keepFix(Location loc) {
+        if (!loc.hasAccuracy() || loc.getAccuracy() > 30f) return;
+        double[] f = {loc.getLatitude(), loc.getLongitude(), System.currentTimeMillis(), loc.getAccuracy()};
+        synchronized (TRACK) {
+            if (!TRACK.isEmpty()) {
+                double[] l = TRACK.get(TRACK.size() - 1);
+                if (dist(l[0], l[1], f[0], f[1]) < 5) return;
+            }
+            TRACK.add(f);
+            if (TRACK.size() > TRACK_MAX) TRACK.subList(0, TRACK.size() - TRACK_MAX).clear();
+        }
+    }
     private static volatile String lastArrival = null;
     private static volatile long lastArrivalAt = 0;
 
@@ -185,6 +214,7 @@ public class AlertService extends Service implements LocationListener {
     @Override
     public void onLocationChanged(@NonNull Location loc) {
         if (loc.hasAccuracy() && loc.getAccuracy() > MAX_ACC_M) return;
+        if (!MainActivity.visible) keepFix(loc);
         Pt hit = null, nearest = null;
         double hitD = Double.MAX_VALUE, nearD = Double.MAX_VALUE;
         for (Pt p : points) {

@@ -297,6 +297,14 @@ public class MainActivity extends android.app.Activity {
             runOnUiThread(MainActivity.this::syncService);
         }
 
+        /** Fixes the alert service kept while the screen was off, newer than sinceMs (unix ms), as JSON. */
+        @JavascriptInterface
+        public String trackSince(String sinceMs) {
+            long ms = 0;
+            try { ms = Long.parseLong(sinceMs.trim()); } catch (Exception ignored) { }
+            return AlertService.trackSince(ms);
+        }
+
         /** "on", "off", "no-location" or "no-notifications", for the Setup screen. */
         @JavascriptInterface
         public String alertStatus() {

@@ -1,5 +1,9 @@
 # Bird Count Field — changelog
 
+## v0.9.3 — 2026-12-03
+- **Your track**: the app records where you walk (fixes within ±30 m, every 5 m or more) and shows today's track in blue on the map. In the Android app the alert service keeps recording while the screen is off, and those fixes are added when the app comes back on screen. Data shows each day's distance, exports all tracks as GPX, and can stop recording. Tracks are in backups and the GitHub backup.
+- **Distances to the points either side**: the next-point card shows how far you are from the point before it and the one after it (e.g. "You: 182 m from P04 · 205 m to P06"), so you can see what moving the point here would do. Tapping a point shows its distances to its neighbours, and "Move … to where I am" says how far the new spot would be from each.
+
 ## v0.9.2 — 2026-12-01
 - **Add a line…** in Setup adds the points from a KML (or GPX / GeoJSON) as a new line, keeping the points you have. Line and station numbers come from the file's fields when it has them (as in the stations KML), or from names like 5-03; otherwise you name the line (it suggests the next number). A file holding several lines adds each one. Photopoints and paths in the file are left out; KMZ needs saving as KML first.
 - Lines added on the phone stay when the planner's newer version of the site comes in, and can be replaced by adding the same name again or removed in Setup. They exist only on that phone: add them in the planner too if they should be kept for next time.

@@ -163,6 +163,7 @@
         <div class="sub" id="nextLabel">Next point</div>
         <div class="big" id="nextDist">—</div>
         <div class="sub" id="nextSub">Load points in Setup to start.</div>
+        <div class="sub" id="nextNb" hidden></div>
       </div>
       <button class="primary" id="countHereBtn">Count</button>
     </div>
@@ -319,7 +320,7 @@
 <script src="https://unpkg.com/leaflet-rotate@0.2.8/dist/leaflet-rotate-src.js"></script>
 <script src="species.js"></script>
 <script>
-const VERSION = '0.9.2';
+const VERSION = '0.9.3';
 const $ = id => document.getElementById(id);
 // Inside the Android app (android/), the app's bridge: native vibration, saving files,
 // and the service that alerts with the screen off. Null in a browser.
@@ -336,8 +337,9 @@ let S = {
   survey: { name: '', points: [] },      // points: { id, loop, name, lat, lng, order }
   counts: [],                            // see saveCount()
   extraSpecies: [],                      // names added through "Other", kept for next time
-  settings: { observer: '', duration: 5, radius: 25, keepAwake: true, sound: true, bgAlerts: true, headUp: false },
+  settings: { observer: '', duration: 5, radius: 25, keepAwake: true, sound: true, bgAlerts: true, headUp: false, track: true },
   loop: '',
+  track: {},                             // where you walked: { 'YYYY-MM-DD': [[lat, lng, unix seconds, accuracy m], …] }
 };
 function load() { try { const s = JSON.parse(localStorage.getItem(KEY)); if (s) S = { ...S, ...s, settings: { ...S.settings, ...(s.settings || {}) } }; } catch (e) {} }
 // Returns false (and says so loudly) if the phone refused to store the data.
@@ -647,12 +649,13 @@ function choose(msg, buttons) {
 async function pointMenu(p) {
   target = p; updateNav();
   const d = me ? ` You're ${fmtDist(dist(me, p))} away.` : '';
+  const nb = nbText(p, p), nbMe = me ? nbText(p, me) : '';
   const opts = [{ label: `Go to ${p.name}`, value: 'go', primary: true }];
-  if (canMove(p) && me) opts.push({ label: `Move ${p.name} to where I am (±${Math.round(me.acc)} m)`, value: 'move' });
+  if (canMove(p) && me) opts.push({ label: `Move ${p.name} to where I am (±${Math.round(me.acc)} m)${nbMe ? ': ' + nbMe : ''}`, value: 'move' });
   if (p.moved && !everCounted(p)) opts.push({ label: `Put ${p.name} back where it was planned`, value: 'back' });
   const why = p.fixed ? ' Existing station: it stays where it is.' : everCounted(p) ? ' Already counted, so it stays where it is.' : p.moved ? ' Moved in the field.' : '';
-  if (opts.length === 1) return;   // nothing to choose: tapping just makes it the next point
-  const v = await choose(`${p.name} (${p.loop}).${d}${why}`, opts);
+  if (opts.length === 1) { toast(`${p.name}:${d}${nb ? ' ' + nb + '.' : ''}`, 5000); return; }   // nothing to choose: it just becomes the next point
+  const v = await choose(`${p.name} (${p.loop}).${d}${nb ? ' Now ' + nb + '.' : ''}${why}`, opts);
   if (v === 'move') movePointHere(p);
   if (v === 'back') putPointBack(p);
 }
@@ -792,11 +795,67 @@ window.simulatePosition = (lat, lng, acc = 5) => onPosition({ lat, lng, acc }); 
 
 function onPosition(p) {
   me = p;
+  recordFix(p.lat, p.lng, Date.now(), p.acc);
   if (PP && (!PP.best || p.acc <= PP.best.acc)) { PP.best = { ...p }; ppShow(); }
   setGps(p.acc <= 10 ? 'good' : p.acc <= 25 ? 'fair' : 'poor', '±' + Math.round(p.acc) + ' m');
   meMarker.setLatLng([p.lat, p.lng]).addTo(map); meAcc.setLatLng([p.lat, p.lng]).setRadius(p.acc).addTo(map);
   checkArrival();
   updateNav();
+}
+// ---------- your track: where you walked, one line per day ----------
+// A fix is kept when it's within ±30 m and at least 5 m from the last one kept. In the Android app the alert
+// service keeps fixes too while the screen is off, and they're merged in when the app comes back on screen.
+const trackLine = L.polyline([], { color: '#00c8ff', weight: 3, opacity: .85, interactive: false });
+let trackSavedAt = 0;
+const fixDist = (a, b) => dist({ lat: a[0], lng: a[1] }, { lat: b[0], lng: b[1] });
+function recordFix(lat, lng, ms, acc) {
+  if (!S.settings.track || !(acc <= 30)) return;
+  const day = localDate(new Date(ms)), tk = S.track[day] || (S.track[day] = []), f = [+lat.toFixed(6), +lng.toFixed(6), Math.round(ms / 1000), Math.round(acc)];
+  const last = tk[tk.length - 1];
+  if (last && fixDist(last, f) < 5) return;
+  tk.push(f);
+  if (day === today()) trackLine.addLatLng([f[0], f[1]]).addTo(map);
+  if (Date.now() - trackSavedAt > 30000) { trackSavedAt = Date.now(); persist(); }
+}
+// fixes from the alert service (screen off), merged into the days they belong to, in time order
+function mergeHostTrack() {
+  if (!HOST || !HOST.trackSince || !S.settings.track) return;
+  let got = []; try { got = JSON.parse(HOST.trackSince(String((S.trackHostAt || 0)))) || []; } catch (e) { return; }
+  if (!got.length) return;
+  const touched = new Set();
+  got.forEach(([lat, lng, ms, acc]) => { if (acc > 30) return; const day = localDate(new Date(ms)); (S.track[day] || (S.track[day] = [])).push([+lat.toFixed(6), +lng.toFixed(6), Math.round(ms / 1000), Math.round(acc)]); touched.add(day); });
+  touched.forEach(day => {
+    const tk = S.track[day].sort((a, b) => a[2] - b[2]), out = [];
+    tk.forEach(f => { const l = out[out.length - 1]; if (!l || (f[2] !== l[2] && fixDist(l, f) >= 5)) out.push(f); });
+    S.track[day] = out;
+  });
+  S.trackHostAt = Math.max(...got.map(f => f[2]));
+  persist(); drawTrack();
+}
+const trackLen = tk => tk.reduce((s, f, i) => i ? s + fixDist(tk[i - 1], f) : 0, 0);
+function drawTrack() {
+  const tk = S.settings.track ? (S.track[today()] || []) : [];
+  trackLine.setLatLngs(tk.map(f => [f[0], f[1]]));
+  if (tk.length) trackLine.addTo(map); else trackLine.remove();
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) persist(); else mergeHostTrack(); });
+setTimeout(mergeHostTrack, 2000);
+function trackGpx() {
+  const days = Object.keys(S.track || {}).filter(d => S.track[d].length > 1).sort();
+  const trk = days.map(d => `  <trk><name>${esc(S.survey.name || 'Bird counts')} ${d}</name><trkseg>\n${S.track[d].map(f =>
+    `   <trkpt lat="${f[0]}" lon="${f[1]}"><time>${new Date(f[2] * 1000).toISOString()}</time><hdop>${f[3]}</hdop></trkpt>`).join('\n')}\n  </trkseg></trk>`).join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Bird Count Field ${VERSION}" xmlns="http://www.topografix.com/GPX/1/1">\n${trk}\n</gpx>\n`;
+}
+
+// ---------- distances to the points either side (for moving a point in the field) ----------
+function neighbours(p) {
+  const pts = loopPoints(p.loop), i = pts.findIndex(q => q.id === p.id);
+  return { prev: i > 0 ? pts[i - 1] : null, next: i >= 0 && i < pts.length - 1 ? pts[i + 1] : null };
+}
+// "182 m from P04 · 205 m to P06", measured from a spot (where you stand, or the point itself)
+function nbText(p, from) {
+  const { prev, next } = neighbours(p);
+  return [prev && `${fmtDist(dist(from, prev))} from ${prev.name}`, next && `${fmtDist(dist(from, next))} to ${next.name}`].filter(Boolean).join(' · ');
 }
 function nextPoint() {
   if (target && !countedToday(target)) return target;
@@ -831,6 +890,7 @@ function setHeadUp(on) {
 function updateNav() {
   const n = nextPoint();
   const pts = loopPoints(), done = pts.filter(countedToday).length;
+  $('nextNb').hidden = true;
   if (!S.survey.points.length) { $('nextLabel').textContent = 'No points'; $('nextDist').textContent = '—'; $('nextSub').textContent = 'Load points in Setup to start.'; toNext.remove(); return; }
   if (!n) { $('nextLabel').textContent = S.loop; $('nextDist').textContent = 'All done'; $('nextSub').textContent = `${done}/${pts.length} points counted today`; toNext.remove(); $('arrowPath').parentNode.style.visibility = 'hidden'; return; }
   $('arrowPath').parentNode.style.visibility = 'visible';
@@ -839,6 +899,8 @@ function updateNav() {
     const d = dist(me, n), b = bearing(me, n);
     $('nextDist').textContent = fmtDist(d);
     $('nextSub').textContent = `${compass(b)} · ${done}/${pts.length} done today`;
+    const nb = nbText(n, me);
+    $('nextNb').textContent = nb ? 'You: ' + nb : ''; $('nextNb').hidden = !nb;
     toNext.setLatLngs([[me.lat, me.lng], [n.lat, n.lng]]).addTo(map);
     headUp(b);
     $('arrowPath').setAttribute('transform', `rotate(${b - mapUp()} 22 22)`);   // relative to the top of the map
@@ -877,7 +939,8 @@ $('countHereBtn').onclick = async () => {
     const opts = [];
     if (canMove(n)) opts.push({ label: `Move ${n.name} here and count`, value: 'move', primary: true });
     opts.push({ label: `Count ${n.name} without moving it`, value: 'count' });
-    const v = await choose(`You're ${fmtDist(dist(me, n))} from ${n.name}.${canMove(n) ? " If you can't get there, move it to where you are: it stays moved for later visits." : n.fixed ? ' It is an existing station, so it stays where it is.' : ' It has been counted before, so it stays where it is.'}`, opts);
+    const nbMe = nbText(n, me);
+    const v = await choose(`You're ${fmtDist(dist(me, n))} from ${n.name}.${nbMe ? ' Here you are ' + nbMe + '.' : ''}${canMove(n) ? " If you can't get there, move it to where you are: it stays moved for later visits." : n.fixed ? ' It is an existing station, so it stays where it is.' : ' It has been counted before, so it stays where it is.'}`, opts);
     if (!v) return;
     if (v === 'move' && !movePointHere(n)) return;
   }
@@ -1352,6 +1415,11 @@ function renderData() {
         <td><button class="danger" data-delpp="${esc(r.id)}" style="padding:4px 8px">✕</button></td></tr>`).join('')}</table>
       <div class="row" style="margin-top:8px"><button id="expPp">Photopoints (CSV)</button></div>
       <div class="muted" style="margin-top:6px">On a laptop, <a href="https://rutherfordecology.github.io/bird-counts/photos/" target="_blank" rel="noopener">Photopoint Namer</a> names the SLR photos from this CSV.</div></div>` : ''}
+    <div class="card"><h2>👣 Your track</h2>
+      <div class="muted">${S.settings.track ? 'Recording where you walk (shown in blue on the map for today).' : 'Not recording.'}
+        ${Object.keys(S.track || {}).sort().reverse().filter(d => S.track[d].length > 1).map(d => `<br>${d}: ${(trackLen(S.track[d]) / 1000).toFixed(1)} km`).join('')}</div>
+      <div class="row" style="margin-top:8px"><button id="trackToggle">${S.settings.track ? 'Stop recording' : 'Record my track'}</button>
+        <button id="expTrack"${Object.values(S.track || {}).some(t => t.length > 1) ? '' : ' disabled'}>Tracks (GPX)</button></div></div>
     <div class="card"><h2>Export</h2>
       <div class="muted">${S.counts.length} count${S.counts.length === 1 ? '' : 's'} on this phone. Tick days to export, or leave all ticked.</div>
       <div id="dayPicks" style="margin:8px 0">${days.map(d => `<label style="display:block;padding:4px 0"><input type="checkbox" value="${d}" checked> ${d} · ${byDay[d].length} counts · ${[...new Set(byDay[d].map(c => c.loop))].join(', ')}</label>`).join('') || '<span class="muted">Nothing recorded yet.</span>'}</div>
@@ -1385,6 +1453,8 @@ $('dataPane').addEventListener('click', e => {
   if (t.id === 'expPp') saveFile(`${fileStem()}-photopoints-${today()}.csv`, toCsv(ppRows()), 'text/csv');
   if (t.id === 'expMoves') saveFile(`${fileStem()}-moved-points-${today()}.csv`, toCsv(movesRows()), 'text/csv');
   if (t.id === 'ghSyncBtn2') syncNow(true);
+  if (t.id === 'trackToggle') { S.settings.track = !S.settings.track; persist(); drawTrack(); renderData(); toast(S.settings.track ? 'Recording your track.' : 'Track recording stopped.'); }
+  if (t.id === 'expTrack') saveFile(`${fileStem()}-tracks-${today()}.gpx`, trackGpx(), 'application/gpx+xml');
 });
 $('dataPane').addEventListener('change', async e => {
   if (e.target.id !== 'restoreFile') return;
@@ -1396,6 +1466,7 @@ $('dataPane').addEventListener('change', async e => {
     const havePp = new Set((S.photopoints || []).map(r => r.id)), addPp = (b.photopoints || []).filter(r => !havePp.has(r.id));
     if (addPp.length) { S.photopoints = [...(S.photopoints || []), ...addPp]; GH.ppDirty = true; ghSave(); }
     if (!S.survey.points.length && b.survey) S.survey = b.survey;
+    Object.entries(b.track || {}).forEach(([d, tk]) => { if (!(S.track[d] || []).length) S.track[d] = tk; });
     persist(); [...new Set(add.map(c => c.date))].forEach(markDayChanged); refreshAll(); toast(`Restored ${add.length} counts${addPp.length ? ` and ${addPp.length} photopoints` : ''}.`);
   } catch (err) { alert('Could not read the backup: ' + err.message); }
 });
@@ -1685,7 +1756,7 @@ function showView(id) {
 document.querySelector('nav').addEventListener('click', e => { if (e.target.dataset.view) showView(e.target.dataset.view); });
 
 function refreshAll() {
-  refreshLoopSel(); drawPoints(); updateNav(); renderAddedLines();
+  refreshLoopSel(); drawPoints(); updateNav(); renderAddedLines(); drawTrack();
   if ($('pointsView').classList.contains('active')) renderPoints();
   if ($('dataView').classList.contains('active')) renderData();
   const ls = loops();
